@@ -81,6 +81,18 @@ final class CallRecordingStatus
 }
 
 /**
+ * The kind of consent the person being called gave, for `consent.type` on
+ * {@see Calls::create()}. `PRIOR_EXPRESS_WRITTEN` is written consent, which
+ * telemarketing calls with an artificial voice need; `PRIOR_EXPRESS` is
+ * consent that was not written, enough for calls that are not telemarketing.
+ */
+final class CallConsentType
+{
+    public const PRIOR_EXPRESS_WRITTEN = 'prior_express_written';
+    public const PRIOR_EXPRESS = 'prior_express';
+}
+
+/**
  * Error codes the calls and voice configuration ({@see Voice}) endpoints
  * respond with. Read them from
  * {@see \Sendly\Exceptions\SendlyException::getApiErrorCode()}.
@@ -92,6 +104,7 @@ final class CallErrorCode
     public const VOICE_UNAVAILABLE = 'voice_unavailable';
     public const AGENTS_UNAVAILABLE = 'agents_unavailable';
     public const AGENT_REQUIRED = 'agent_required';
+    public const CONSENT_REQUIRED = 'consent_required';
     public const AGENT_NOT_FOUND = 'agent_not_found';
     public const AGENT_DISABLED = 'agent_disabled';
     public const AGENT_KIND_UNSUPPORTED = 'agent_kind_unsupported';
@@ -196,6 +209,13 @@ class Calls
      * every `call.*` webhook: up to 20 keys of 1 to 40 characters matching
      * `^[A-Za-z0-9_.:-]+$`, with string values up to 500 characters.
      *
+     * `consent` is required, because an AI agent (Sendly's or your own)
+     * handles every call placed over the API: your attestation that the
+     * person agreed to be called, with `type` (see {@see CallConsentType}),
+     * `capturedAt` (ISO 8601, not in the future) and optional `source` (up
+     * to 500 characters, such as a form URL or CRM record id). It is stored
+     * with the call; without it the API responds 400 `consent_required`.
+     *
      * Refusals you should handle: 402 `insufficient_credits` (the balance
      * cannot cover one minute at the agent rate; `InsufficientCreditsException`),
      * 428 `e911_required` (register an emergency address for the number
@@ -211,12 +231,13 @@ class Calls
      * another process return the call placed the first time instead of
      * dialling again.
      *
-     * @param array{to: string, agentId: string, from?: string, context?: string, metadata?: array<string, string>} $params
-     *   `to` and `agentId` are required.
+     * @param array{to: string, agentId: string, consent: array{type: string, capturedAt: string, source?: string}, from?: string, context?: string, metadata?: array<string, string>} $params
+     *   `to`, `agentId` and `consent` are required.
      * @param string|null $idempotencyKey Idempotency key (1-255 printable
      *   ASCII characters). Overrides the auto-generated per-request key.
      * @return Call The new call, `status` `ringing`.
-     * @throws ValidationException If `to` or `agentId` is empty.
+     * @throws ValidationException If `to`, `agentId` or `consent` (with
+     *   `type` and `capturedAt`) is missing.
      */
     public function create(array $params, ?string $idempotencyKey = null): array
     {
@@ -226,10 +247,19 @@ class Calls
         if (empty($params['agentId'])) {
             throw new ValidationException('agentId is required');
         }
+        $consent = $params['consent'] ?? null;
+        if (!is_array($consent) || empty($consent['type']) || empty($consent['capturedAt'])) {
+            throw new ValidationException('consent with type and capturedAt is required');
+        }
 
         $body = array_filter([
             'to' => $params['to'],
             'agentId' => $params['agentId'],
+            'consent' => array_filter([
+                'type' => $consent['type'],
+                'capturedAt' => $consent['capturedAt'],
+                'source' => $consent['source'] ?? null,
+            ], fn($v) => $v !== null),
             'from' => $params['from'] ?? null,
             'context' => $params['context'] ?? null,
             'metadata' => !empty($params['metadata']) ? $params['metadata'] : null,

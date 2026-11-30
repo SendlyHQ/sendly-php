@@ -40,6 +40,7 @@ class CallsTest extends TestCase
 {
     private const CALL_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
     private const AGENT_ID = '3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b';
+    private const CONSENT = ['type' => 'prior_express', 'capturedAt' => '2026-11-02T15:04:05Z'];
 
     /** @var array<int, array{request: RequestInterface, response: ?Response}> */
     private array $history = [];
@@ -206,6 +207,7 @@ class CallsTest extends TestCase
         $result = $client->calls()->create([
             'to' => '+15555550123',
             'agentId' => self::AGENT_ID,
+            'consent' => self::CONSENT,
             'from' => '+15555550188',
             'context' => 'You are calling Jordan to confirm the 3pm appointment on Tuesday.',
             'metadata' => ['crmId' => 'lead_8812'],
@@ -216,6 +218,7 @@ class CallsTest extends TestCase
         $this->assertSame([
             'to' => '+15555550123',
             'agentId' => self::AGENT_ID,
+            'consent' => self::CONSENT,
             'from' => '+15555550188',
             'context' => 'You are calling Jordan to confirm the 3pm appointment on Tuesday.',
             'metadata' => ['crmId' => 'lead_8812'],
@@ -238,9 +241,9 @@ class CallsTest extends TestCase
             new Response(201, [], json_encode($this->call())),
         ]);
 
-        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
 
-        $this->assertSame(['to' => '+15555550123', 'agentId' => self::AGENT_ID], $this->sentBody());
+        $this->assertSame(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT], $this->sentBody());
     }
 
     public function testCreateDropsEmptyMetadata(): void
@@ -249,7 +252,7 @@ class CallsTest extends TestCase
             new Response(201, [], json_encode($this->call())),
         ]);
 
-        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'metadata' => []]);
+        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT, 'metadata' => []]);
 
         $this->assertArrayNotHasKey('metadata', $this->sentBody());
     }
@@ -260,7 +263,7 @@ class CallsTest extends TestCase
             new Response(201, [], json_encode($this->call())),
         ]);
 
-        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID], 'confirm-lead-8812');
+        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT], 'confirm-lead-8812');
 
         $this->assertSame('confirm-lead-8812', $this->lastRequest()->getHeaderLine('Idempotency-Key'));
     }
@@ -270,7 +273,7 @@ class CallsTest extends TestCase
         $client = new Sendly('test_api_key');
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('to is required');
-        $client->calls()->create(['agentId' => self::AGENT_ID]);
+        $client->calls()->create(['agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
     }
 
     public function testCreateRequiresAgentId(): void
@@ -278,7 +281,44 @@ class CallsTest extends TestCase
         $client = new Sendly('test_api_key');
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('agentId is required');
-        $client->calls()->create(['to' => '+15555550123']);
+        $client->calls()->create(['to' => '+15555550123', 'consent' => self::CONSENT]);
+    }
+
+    public function testCreateRequiresConsent(): void
+    {
+        $client = new Sendly('test_api_key');
+        $this->expectException(ValidationException::class);
+        $this->expectExceptionMessage('consent with type and capturedAt is required');
+        $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+    }
+
+    public function testCreateRequiresConsentCapturedAt(): void
+    {
+        $client = new Sendly('test_api_key');
+        $this->expectException(ValidationException::class);
+        $client->calls()->create([
+            'to' => '+15555550123',
+            'agentId' => self::AGENT_ID,
+            'consent' => ['type' => 'prior_express'],
+        ]);
+    }
+
+    public function testCreateSendsConsentSource(): void
+    {
+        $client = $this->createMockClient([
+            new Response(201, [], json_encode($this->call())),
+        ]);
+
+        $client->calls()->create([
+            'to' => '+15555550123',
+            'agentId' => self::AGENT_ID,
+            'consent' => ['type' => 'prior_express_written', 'capturedAt' => '2026-11-02T15:04:05Z', 'source' => 'Booking form'],
+        ]);
+
+        $this->assertSame(
+            ['type' => 'prior_express_written', 'capturedAt' => '2026-11-02T15:04:05Z', 'source' => 'Booking form'],
+            $this->sentBody()['consent'],
+        );
     }
 
     public function testCreateDoesNotValidatePhoneFormatClientSide(): void
@@ -287,7 +327,7 @@ class CallsTest extends TestCase
             new Response(201, [], json_encode($this->call(['to' => '+15555550123']))),
         ]);
 
-        $client->calls()->create(['to' => '555-555-0123', 'agentId' => self::AGENT_ID]);
+        $client->calls()->create(['to' => '555-555-0123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
 
         $this->assertSame('555-555-0123', $this->sentBody()['to']);
     }
@@ -302,7 +342,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected InsufficientCreditsException');
         } catch (InsufficientCreditsException $e) {
             $this->assertSame('Calls cost 10 credits a minute. Current balance: 4.', $e->getMessage());
@@ -317,7 +357,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected SendlyException');
         } catch (SendlyException $e) {
             $this->assertSame(428, $e->getCode());
@@ -335,7 +375,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected SendlyException');
         } catch (SendlyException $e) {
             $this->assertSame(409, $e->getCode());
@@ -352,7 +392,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'from' => '+447700900123']);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT, 'from' => '+447700900123']);
             $this->fail('Expected ValidationException');
         } catch (ValidationException $e) {
             $this->assertSame('from_number_not_supported', CallErrorCode::FROM_NUMBER_NOT_SUPPORTED);
@@ -367,7 +407,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected ValidationException');
         } catch (ValidationException $e) {
             $this->assertSame(CallErrorCode::AGENT_REQUIRED, $e->getApiErrorCode());
@@ -381,7 +421,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected RateLimitException');
         } catch (RateLimitException $e) {
             $this->assertSame(CallErrorCode::DAILY_CALL_LIMIT, $e->getApiErrorCode());
@@ -395,7 +435,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected NotFoundException');
         } catch (NotFoundException $e) {
             $this->assertSame(CallErrorCode::VOICE_NOT_ENABLED, $e->getApiErrorCode());
@@ -409,7 +449,7 @@ class CallsTest extends TestCase
         ]);
 
         try {
-            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID]);
+            $client->calls()->create(['to' => '+15555550123', 'agentId' => self::AGENT_ID, 'consent' => self::CONSENT]);
             $this->fail('Expected SendlyException');
         } catch (SendlyException $e) {
             $this->assertSame(403, $e->getCode());

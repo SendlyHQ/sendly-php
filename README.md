@@ -1002,6 +1002,12 @@ try {
     $call = $client->calls()->create([
         'to' => '+15125550123',
         'agentId' => '3c4d5e6f-7081-4293-a4b5-c6d7e8f90a1b',
+        // Required: your attestation that the person agreed to be called
+        'consent' => [
+            'type' => 'prior_express_written',
+            'capturedAt' => '2026-11-02T15:04:05Z',
+            'source' => 'Booking form',
+        ],
         'from' => '+15125550100', // optional when only one number is voice-enabled
         'context' => 'You are calling Jordan to confirm the 3pm appointment on Tuesday.',
         'metadata' => ['crmId' => 'lead_8812'],
@@ -1059,7 +1065,7 @@ if ($recording['status'] === CallRecordingStatus::READY) {
 
 | Method | Endpoint | Scope | Description |
 | --- | --- | --- | --- |
-| `calls()->create($params, $idempotencyKey = null)` | `POST /calls` | `calls:write` | Place a call handled by an AI agent. `to` and `agentId` required; `from`, `context`, `metadata` optional. |
+| `calls()->create($params, $idempotencyKey = null)` | `POST /calls` | `calls:write` | Place a call handled by an AI agent. `to`, `agentId` and `consent` required; `from`, `context`, `metadata` optional. |
 | `calls()->list($options = [])` | `GET /calls` | `calls:read` | List calls. `limit`, `offset`, `status`, `direction`, `kind`, `agentId`, `agentKind`, `to`, `from`. Returns `data` and `pagination` (`total`, `limit`, `offset`, `hasMore`). |
 | `calls()->get($id)` | `GET /calls/{id}` | `calls:read` | One call, plus `transcript` on agent-handled calls. |
 | `calls()->hangup($id, $idempotencyKey = null)` | `POST /calls/{id}/hangup` | `calls:write` | End a ringing or active call. |
