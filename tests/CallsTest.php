@@ -17,6 +17,7 @@ use Sendly\Sendly;
 use Sendly\Resources\Calls;
 use Sendly\Resources\CallBilling;
 use Sendly\Resources\CallChannel;
+use Sendly\Resources\CallConnectType;
 use Sendly\Resources\CallDirection;
 use Sendly\Resources\CallErrorCode;
 use Sendly\Resources\CallHandledBy;
@@ -366,6 +367,394 @@ class CallsTest extends TestCase
         }
 
         $this->assertCount(1, $this->history);
+    }
+
+    private function humanCall(array $overrides = []): array
+    {
+        return $this->call(array_merge([
+            'handledBy' => 'dashboard',
+            'agentId' => null,
+            'agentKind' => null,
+            'callerName' => 'Dana',
+            'connect' => ['type' => 'browser', 'number' => null, 'answeredAt' => null],
+            'join' => ['token' => 'join-token-placeholder', 'url' => 'wss://voice.example.com', 'expiresAt' => '2026-09-12T14:13:11.000Z'],
+        ], $overrides));
+    }
+
+    public function testClickToCallFromABrowserReturnsTheJoinToken(): void
+    {
+        $client = $this->createMockClient([
+            new Response(201, [], json_encode($this->humanCall())),
+        ]);
+
+        $result = $client->calls()->clickToCall([
+            'to' => '+15555550123',
+            'connect' => ['type' => CallConnectType::BROWSER, 'name' => 'Dana'],
+            'metadata' => ['leadId' => 'lead_8812'],
+        ]);
+
+        $this->assertSame('POST', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/calls', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame([
+            'to' => '+15555550123',
+            'connect' => ['type' => 'browser', 'name' => 'Dana'],
+            'metadata' => ['leadId' => 'lead_8812'],
+        ], $this->sentBody());
+        $this->assertTrue($this->lastRequest()->hasHeader('Idempotency-Key'));
+        $this->assertSame('join-token-placeholder', $result['join']['token']);
+        $this->assertSame('2026-09-12T14:13:11.000Z', $result['join']['expiresAt']);
+        $this->assertSame(CallConnectType::BROWSER, $result['connect']['type']);
+    }
+
+    public function testClickToCallRingingYourPhoneFirstSendsEveryOption(): void
+    {
+        $client = $this->createMockClient([
+            new Response(201, [], json_encode($this->humanCall([
+                'connect' => ['type' => 'phone', 'number' => '+15555550142', 'answeredAt' => null],
+                'join' => null,
+            ]))),
+        ]);
+
+        $result = $client->calls()->clickToCall([
+            'to' => '+15555550123',
+            'connect' => ['type' => CallConnectType::PHONE, 'number' => '+15555550142'],
+            'from' => '+15555550188',
+            'record' => true,
+            'maxDurationSecs' => 900,
+            'consent' => self::CONSENT,
+        ], 'ctc-1');
+
+        $this->assertSame([
+            'to' => '+15555550123',
+            'connect' => ['type' => 'phone', 'number' => '+15555550142'],
+            'from' => '+15555550188',
+            'record' => true,
+            'maxDurationSecs' => 900,
+            'consent' => self::CONSENT,
+        ], $this->sentBody());
+        $this->assertSame('ctc-1', $this->lastRequest()->getHeaderLine('Idempotency-Key'));
+        $this->assertNull($result['join']);
+        $this->assertSame('+15555550142', $result['connect']['number']);
+    }
+
+    public function testClickToCallValidatesConnectBeforeSending(): void
+    {
+        $client = $this->createMockClient([]);
+        foreach ([
+            ['connect' => ['type' => 'browser']],
+            ['to' => '+15555550123'],
+            ['to' => '+15555550123', 'connect' => ['type' => 'sip']],
+            ['to' => '+15555550123', 'connect' => ['type' => 'phone']],
+        ] as $params) {
+            try {
+                $client->calls()->clickToCall($params);
+                $this->fail('Expected ValidationException');
+            } catch (ValidationException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
+    public function testClickToCallWhileSwitchedOffThrowsNotFound(): void
+    {
+        $client = $this->createMockClient([
+            $this->apiError('POST', '/calls', 404, 'human_calls_not_enabled', "Calls you take yourself over the API aren't enabled for this workspace yet."),
+        ]);
+
+        try {
+            $client->calls()->clickToCall(['to' => '+15555550123', 'connect' => ['type' => 'browser']]);
+            $this->fail('Expected NotFoundException');
+        } catch (NotFoundException $e) {
+            $this->assertSame(CallErrorCode::HUMAN_CALLS_NOT_ENABLED, $e->getApiErrorCode());
+        }
+    }
+
+    public function testJoinTokenPostsToTheTokenPath(): void
+    {
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode($this->humanCall())),
+        ]);
+
+        $result = $client->calls()->joinToken(self::CALL_ID);
+
+        $this->assertSame('POST', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/calls/' . self::CALL_ID . '/token', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame('wss://voice.example.com', $result['join']['url']);
+    }
+
+    public function testJoinTokenSurfacesCallNotJoinable(): void
+    {
+        $client = $this->createMockClient([
+            $this->apiError('POST', '/calls/' . self::CALL_ID . '/token', 409, 'call_not_joinable', 'Only calls placed with connect type browser can be joined from a browser.'),
+        ]);
+
+        try {
+            $client->calls()->joinToken(self::CALL_ID);
+            $this->fail('Expected SendlyException');
+        } catch (SendlyException $e) {
+            $this->assertSame(409, $e->getCode());
+            $this->assertSame(CallErrorCode::CALL_NOT_JOINABLE, $e->getApiErrorCode());
+        }
+    }
+
+    public function testJoinTokenRequiresAnId(): void
+    {
+        $this->expectException(ValidationException::class);
+        $this->createMockClient([])->calls()->joinToken('');
+    }
+
+    private function scheduledCall(array $overrides = []): array
+    {
+        return $this->humanCall(array_merge([
+            'status' => 'scheduled',
+            'connect' => ['type' => 'phone', 'number' => '+15555550142', 'answeredAt' => null],
+            'join' => null,
+            'scheduledAt' => '2026-12-02T15:00:00.000Z',
+        ], $overrides));
+    }
+
+    public function testScheduleConstants(): void
+    {
+        $this->assertSame('scheduled', CallStatus::SCHEDULED);
+        $this->assertSame('call_not_scheduled', CallErrorCode::CALL_NOT_SCHEDULED);
+    }
+
+    public function testScheduleSendsTheTimeAndReturnsAScheduledCall(): void
+    {
+        $client = $this->createMockClient([
+            new Response(201, [], json_encode($this->scheduledCall())),
+        ]);
+
+        $result = $client->calls()->schedule([
+            'to' => '+15555550123',
+            'connect' => ['type' => CallConnectType::PHONE, 'number' => '+15555550142', 'name' => 'Dana'],
+            'scheduledAt' => '2026-12-02T15:00:00Z',
+            'remindBySms' => true,
+            'from' => '+15555550188',
+            'record' => false,
+            'maxDurationSecs' => 900,
+            'consent' => self::CONSENT,
+            'metadata' => ['leadId' => 'lead_8812'],
+        ], 'sched-1');
+
+        $this->assertSame('POST', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/calls', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame([
+            'to' => '+15555550123',
+            'connect' => ['type' => 'phone', 'number' => '+15555550142', 'name' => 'Dana'],
+            'scheduledAt' => '2026-12-02T15:00:00Z',
+            'remindBySms' => true,
+            'from' => '+15555550188',
+            'record' => false,
+            'maxDurationSecs' => 900,
+            'consent' => self::CONSENT,
+            'metadata' => ['leadId' => 'lead_8812'],
+        ], $this->sentBody());
+        $this->assertSame('sched-1', $this->lastRequest()->getHeaderLine('Idempotency-Key'));
+        $this->assertSame(CallStatus::SCHEDULED, $result['status']);
+        $this->assertSame('2026-12-02T15:00:00.000Z', $result['scheduledAt']);
+        $this->assertNull($result['join']);
+    }
+
+    public function testScheduleLeavesOutOptionsNotGiven(): void
+    {
+        $client = $this->createMockClient([
+            new Response(201, [], json_encode($this->scheduledCall())),
+        ]);
+
+        $client->calls()->schedule([
+            'to' => '+15555550123',
+            'connect' => ['type' => 'phone', 'number' => '+15555550142'],
+            'scheduledAt' => '2026-12-02T15:00:00Z',
+        ]);
+
+        $this->assertSame([
+            'to' => '+15555550123',
+            'connect' => ['type' => 'phone', 'number' => '+15555550142'],
+            'scheduledAt' => '2026-12-02T15:00:00Z',
+        ], $this->sentBody());
+        $this->assertTrue($this->lastRequest()->hasHeader('Idempotency-Key'));
+    }
+
+    public function testScheduleValidatesBeforeSending(): void
+    {
+        $client = $this->createMockClient([]);
+        foreach ([
+            ['connect' => ['type' => 'phone', 'number' => '+15555550142'], 'scheduledAt' => '2026-12-02T15:00:00Z'],
+            ['to' => '+15555550123', 'scheduledAt' => '2026-12-02T15:00:00Z'],
+            ['to' => '+15555550123', 'connect' => ['type' => 'browser'], 'scheduledAt' => '2026-12-02T15:00:00Z'],
+            ['to' => '+15555550123', 'connect' => ['type' => 'phone'], 'scheduledAt' => '2026-12-02T15:00:00Z'],
+            ['to' => '+15555550123', 'connect' => ['type' => 'phone', 'number' => '+15555550142']],
+        ] as $params) {
+            try {
+                $client->calls()->schedule($params);
+                $this->fail('Expected ValidationException');
+            } catch (ValidationException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
+    public function testScheduleOutsideCallingHoursSurfacesTheCode(): void
+    {
+        $client = $this->createMockClient([
+            $this->apiError('POST', '/calls', 422, 'outside_calling_hours', 'Calls can only be placed between 8am and 9pm local time.', ['retryAt' => '2026-12-02T14:00:00.000Z']),
+        ]);
+
+        try {
+            $client->calls()->schedule([
+                'to' => '+15555550123',
+                'connect' => ['type' => 'phone', 'number' => '+15555550142'],
+                'scheduledAt' => '2026-12-02T05:00:00Z',
+            ]);
+            $this->fail('Expected SendlyException');
+        } catch (SendlyException $e) {
+            $this->assertSame(422, $e->getCode());
+            $this->assertSame(CallErrorCode::OUTSIDE_CALLING_HOURS, $e->getApiErrorCode());
+        }
+    }
+
+    public function testCancelPostsToTheCancelPathWithAnIdempotencyKey(): void
+    {
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode($this->scheduledCall([
+                'status' => 'cancelled',
+                'hangupClass' => 'schedule_cancelled',
+            ]))),
+        ]);
+
+        $result = $client->calls()->cancel(self::CALL_ID, 'cancel-1');
+
+        $this->assertSame('POST', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/calls/' . self::CALL_ID . '/cancel', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame('{}', (string) $this->lastRequest()->getBody());
+        $this->assertSame('cancel-1', $this->lastRequest()->getHeaderLine('Idempotency-Key'));
+        $this->assertSame(CallStatus::CANCELLED, $result['status']);
+        $this->assertSame('schedule_cancelled', $result['hangupClass']);
+        $this->assertSame('2026-12-02T15:00:00.000Z', $result['scheduledAt']);
+    }
+
+    public function testCancelAfterTheCallRangSurfacesCallNotScheduled(): void
+    {
+        $client = $this->createMockClient([
+            $this->apiError('POST', '/calls/' . self::CALL_ID . '/cancel', 409, 'call_not_scheduled', 'This call is not scheduled.'),
+        ]);
+
+        try {
+            $client->calls()->cancel(self::CALL_ID);
+            $this->fail('Expected SendlyException');
+        } catch (SendlyException $e) {
+            $this->assertSame(409, $e->getCode());
+            $this->assertSame(CallErrorCode::CALL_NOT_SCHEDULED, $e->getApiErrorCode());
+        }
+        $this->assertCount(1, $this->history);
+    }
+
+    public function testCancelRequiresAnId(): void
+    {
+        $this->expectException(ValidationException::class);
+        $this->createMockClient([])->calls()->cancel('');
+    }
+
+    public function testReschedulePatchesOnlyTheTime(): void
+    {
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode($this->scheduledCall(['scheduledAt' => '2026-12-03T16:30:00.000Z']))),
+        ]);
+
+        $result = $client->calls()->reschedule(self::CALL_ID, '2026-12-03T16:30:00Z');
+
+        $this->assertSame('PATCH', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/calls/' . self::CALL_ID, $this->lastRequest()->getUri()->getPath());
+        $this->assertSame(['scheduledAt' => '2026-12-03T16:30:00Z'], $this->sentBody());
+        $this->assertSame(CallStatus::SCHEDULED, $result['status']);
+        $this->assertSame('2026-12-03T16:30:00.000Z', $result['scheduledAt']);
+    }
+
+    public function testRescheduleSendsAGivenIdempotencyKey(): void
+    {
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode($this->scheduledCall())),
+        ]);
+
+        $client->calls()->reschedule(self::CALL_ID, '2026-12-03T16:30:00Z', 'resched-1');
+
+        $this->assertSame('resched-1', $this->lastRequest()->getHeaderLine('Idempotency-Key'));
+    }
+
+    public function testRescheduleSurfacesCallNotScheduled(): void
+    {
+        $client = $this->createMockClient([
+            $this->apiError('PATCH', '/calls/' . self::CALL_ID, 409, 'call_not_scheduled', 'This call is not scheduled.'),
+        ]);
+
+        try {
+            $client->calls()->reschedule(self::CALL_ID, '2026-12-03T16:30:00Z');
+            $this->fail('Expected SendlyException');
+        } catch (SendlyException $e) {
+            $this->assertSame(CallErrorCode::CALL_NOT_SCHEDULED, $e->getApiErrorCode());
+        }
+    }
+
+    public function testRescheduleValidatesBeforeSending(): void
+    {
+        $client = $this->createMockClient([]);
+        foreach ([['', '2026-12-03T16:30:00Z'], [self::CALL_ID, ''], [self::CALL_ID, '  ']] as [$id, $at]) {
+            try {
+                $client->calls()->reschedule($id, $at);
+                $this->fail('Expected ValidationException');
+            } catch (ValidationException $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+        $this->assertCount(0, $this->history);
+    }
+
+    public function testListFiltersScheduledCalls(): void
+    {
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode([
+                'data' => [$this->scheduledCall()],
+                'pagination' => ['total' => 1, 'limit' => 50, 'offset' => 0, 'hasMore' => false],
+            ])),
+        ]);
+
+        $result = $client->calls()->list(['status' => CallStatus::SCHEDULED]);
+
+        parse_str($this->lastRequest()->getUri()->getQuery(), $query);
+        $this->assertSame('scheduled', $query['status']);
+        $this->assertSame('2026-12-02T15:00:00.000Z', $result['data'][0]['scheduledAt']);
+    }
+
+    public function testGetReadsAScheduledCallCancelledAtItsTime(): void
+    {
+        foreach ([
+            'outside_calling_hours',
+            'do_not_call',
+            'insufficient_credits',
+            'lines_busy',
+            'daily_call_limit',
+            'calls_not_enabled',
+            'account_suspended',
+            'key_revoked',
+            'member_removed',
+            'permission_removed',
+        ] as $hangupClass) {
+            $client = $this->createMockClient([
+                new Response(200, [], json_encode($this->scheduledCall([
+                    'status' => 'cancelled',
+                    'hangupClass' => $hangupClass,
+                ]))),
+            ]);
+
+            $result = $client->calls()->get(self::CALL_ID);
+
+            $this->assertSame(CallStatus::CANCELLED, $result['status'], $hangupClass);
+            $this->assertSame($hangupClass, $result['hangupClass']);
+            $this->assertSame('2026-12-02T15:00:00.000Z', $result['scheduledAt']);
+        }
     }
 
     public function testCreateLinesBusySurfacesStatusAndCode(): void

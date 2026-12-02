@@ -90,6 +90,13 @@ class Webhook
     public const EVENT_CALL_STARTED = 'call.started';
     public const EVENT_CALL_COMPLETED = 'call.completed';
     public const EVENT_CALL_RECORDING_READY = 'call.recording.ready';
+    public const EVENT_CALL_SCHEDULED = 'call.scheduled';
+    public const EVENT_CALL_SCHEDULE_CANCELLED = 'call.schedule_cancelled';
+    public const EVENT_CALL_FORWARDED = 'call.forwarded';
+    public const EVENT_CALL_MISSED = 'call.missed';
+    public const EVENT_CALL_VOICEMAIL = 'call.voicemail';
+    public const EVENT_CALL_SUMMARIZED = 'call.summarized';
+    public const EVENT_CALL_TRANSFERRED = 'call.transferred';
     public const EVENT_SHORT_CODE_ACTION_REQUIRED = 'short_code.action_required';
     public const EVENT_SHORT_CODE_REJECTED = 'short_code.rejected';
     public const EVENT_SHORT_CODE_FILED = 'short_code.filed';

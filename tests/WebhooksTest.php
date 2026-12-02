@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Sendly\Tests;
 
 use PHPUnit\Framework\TestCase;
+use Sendly\Webhook;
 use Sendly\Webhooks;
 use Sendly\WebhookEvent;
 use Sendly\WebhookMessageData;
@@ -481,6 +482,35 @@ class WebhooksTest extends TestCase
 
             $this->assertSame(CallChannel::WHATSAPP, $event->object['channel'], $type);
             $this->assertSame(CallChannel::WHATSAPP, $event->get('channel'), $type);
+        }
+    }
+
+    public function testScheduledCallEventsKeepTheScheduledTime(): void
+    {
+        $this->assertSame('call.scheduled', Webhook::EVENT_CALL_SCHEDULED);
+        $this->assertSame('call.schedule_cancelled', Webhook::EVENT_CALL_SCHEDULE_CANCELLED);
+
+        foreach ([
+            Webhook::EVENT_CALL_SCHEDULED => ['scheduled', null],
+            Webhook::EVENT_CALL_SCHEDULE_CANCELLED => ['cancelled', 'schedule_cancelled'],
+        ] as $type => [$status, $hangupClass]) {
+            $event = $this->parse($type, [
+                'id' => 'call_1',
+                'object' => 'call',
+                'kind' => 'pstn',
+                'channel' => 'phone',
+                'direction' => 'outbound',
+                'status' => $status,
+                'hangup_class' => $hangupClass,
+                'scheduled_at' => '2026-12-02T15:00:00.000Z',
+                'from' => '+15555550188',
+                'to' => '+15555550123',
+            ]);
+
+            $this->assertSame($type, $event->type);
+            $this->assertSame($status, $event->object['status'], $type);
+            $this->assertSame($hangupClass, $event->object['hangup_class'], $type);
+            $this->assertSame('2026-12-02T15:00:00.000Z', $event->object['scheduled_at'], $type);
         }
     }
 

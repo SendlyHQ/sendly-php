@@ -387,6 +387,92 @@ class VoiceTest extends TestCase
         $this->assertCount(1, $this->history);
     }
 
+    private function forwarding(): array
+    {
+        return [
+            'object' => 'voice_forwarding',
+            'numberId' => self::NUMBER_ID,
+            'phoneNumber' => self::PHONE,
+            'active' => true,
+            'forwardTo' => '+15555550199',
+            'ringTimeoutSecs' => 20,
+            'callerId' => 'caller',
+            'voicemail' => ['enabled' => true, 'greeting' => null],
+            'missedCallText' => ['enabled' => true, 'body' => null],
+            'createdAt' => '2026-12-01T10:00:00.000Z',
+            'updatedAt' => '2026-12-01T10:00:00.000Z',
+        ];
+    }
+
+    public function testGetForwardingReadsTheSettings(): void
+    {
+        $client = $this->createMockClient([new Response(200, [], json_encode($this->forwarding()))]);
+
+        $result = $client->voice->numbers->getForwarding(self::PHONE);
+
+        $this->assertSame('GET', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/voice/numbers/' . self::ENCODED_PHONE . '/forwarding', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame('+15555550199', $result['forwardTo']);
+        $this->assertTrue($result['missedCallText']['enabled']);
+    }
+
+    public function testSetForwardingPutsOnlyTheFieldsGiven(): void
+    {
+        $client = $this->createMockClient([new Response(200, [], json_encode($this->forwarding()))]);
+
+        $client->voice->numbers->setForwarding(self::NUMBER_ID, [
+            'forwardTo' => '+15555550199',
+            'ringTimeoutSecs' => 20,
+            'callerId' => null,
+            'missedCallText' => ['enabled' => true],
+        ]);
+
+        $this->assertSame('PUT', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/voice/numbers/' . self::NUMBER_ID . '/forwarding', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame([
+            'forwardTo' => '+15555550199',
+            'ringTimeoutSecs' => 20,
+            'missedCallText' => ['enabled' => true],
+        ], $this->sentBody());
+    }
+
+    public function testSetForwardingRequiresForwardTo(): void
+    {
+        $client = $this->createMockClient([]);
+
+        $this->expectException(ValidationException::class);
+        $client->voice->numbers->setForwarding(self::NUMBER_ID, ['forwardTo' => ' ']);
+    }
+
+    public function testDeleteForwardingReturnsTheNumber(): void
+    {
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode($this->voiceNumber(['voiceMode' => 'ring_dashboard', 'agentId' => null]))),
+        ]);
+
+        $result = $client->voice->numbers->deleteForwarding(self::PHONE);
+
+        $this->assertSame('DELETE', $this->lastRequest()->getMethod());
+        $this->assertSame('/api/v1/voice/numbers/' . self::ENCODED_PHONE . '/forwarding', $this->lastRequest()->getUri()->getPath());
+        $this->assertSame(VoiceMode::RING_DASHBOARD, $result['voiceMode']);
+        $this->assertSame('forward', VoiceMode::FORWARD);
+    }
+
+    public function testForwardingNotEnabledSurfacesTheCode(): void
+    {
+        $client = $this->createMockClient([
+            $this->apiError('GET', '/voice/numbers/x/forwarding', 404, 'forwarding_not_enabled', "Call forwarding isn't switched on for this workspace."),
+        ]);
+
+        try {
+            $client->voice->numbers->getForwarding(self::PHONE);
+            $this->fail('Expected SendlyException');
+        } catch (SendlyException $e) {
+            $this->assertSame(404, $e->getCode());
+            $this->assertSame('forwarding_not_enabled', $e->getApiErrorCode());
+        }
+    }
+
     public function testRegisterEmergencyAddressPostsTheAddress(): void
     {
         $client = $this->createMockClient([

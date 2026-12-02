@@ -885,6 +885,63 @@ class EnterpriseCredits
     }
 }
 
+/**
+ * Adds agents in one request. Preview: the account needs the feature turned
+ * on, or the API answers 403 feature_disabled.
+ */
+class EnterpriseAgents
+{
+    private Sendly $client;
+
+    public function __construct(Sendly $client)
+    {
+        $this->client = $client;
+    }
+
+    /**
+     * Add an agent: their workspace, a hosted opt-in page, a toll-free number
+     * (bought, which costs money, unless tollFreeNumber names the one already
+     * on the workspace's verification), the toll-free verification, and
+     * optionally an invitation and an API key. Runs in the background; read
+     * progress with get(). The same externalId always returns the same
+     * onboarding, and restarts it from the failed step when it failed.
+     *
+     * @param array{externalId: string, name: string, business: array<string, mixed>, tollFreeNumber?: string, invite?: array{email: string, role?: string, sendEmail?: bool}, apiKey?: array{name?: string, type?: string}} $options
+     * @param string|null $idempotencyKey Sent as the Idempotency-Key header
+     * @return array<string, mixed>
+     * @throws ValidationException
+     */
+    public function onboard(array $options, ?string $idempotencyKey = null): array
+    {
+        if (!isset($options['externalId']) || trim((string) $options['externalId']) === '') {
+            throw new ValidationException('externalId is required');
+        }
+        if (!isset($options['name']) || trim((string) $options['name']) === '') {
+            throw new ValidationException('name is required');
+        }
+
+        return $this->client->post('/enterprise/agents', $options, $idempotencyKey);
+    }
+
+    /**
+     * Read an onboarding: each step's status and, for a failed step, the
+     * exact error. The first read after the api_key step completes carries
+     * the key's secret in apiKey.key.
+     *
+     * @param string $onboardingId
+     * @return array<string, mixed>
+     * @throws ValidationException
+     */
+    public function get(string $onboardingId): array
+    {
+        if ($onboardingId === '') {
+            throw new ValidationException('Onboarding ID is required');
+        }
+
+        return $this->client->get('/enterprise/agents/' . rawurlencode($onboardingId));
+    }
+}
+
 class Enterprise
 {
     private Sendly $client;
@@ -894,6 +951,7 @@ class Enterprise
     public EnterpriseSettings $settings;
     public EnterpriseBilling $billing;
     public EnterpriseCredits $credits;
+    public EnterpriseAgents $agents;
 
     public function __construct(Sendly $client)
     {
@@ -904,6 +962,7 @@ class Enterprise
         $this->settings = new EnterpriseSettings($client);
         $this->billing = new EnterpriseBilling($client);
         $this->credits = new EnterpriseCredits($client);
+        $this->agents = new EnterpriseAgents($client);
     }
 
     /**

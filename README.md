@@ -1107,6 +1107,114 @@ the call at `$event->object` in snake_case (`channel`, `handled_by`,
 `duration_secs`, `credits_charged`, `hangup_class`, `recording_status`,
 `billing`, `metadata`).
 
+### Click-to-call
+
+Place a call that a person takes instead of an AI agent, for a CRM where an
+agent clicks a lead's number. Join it from your own web app, or have Sendly
+ring your phone first and dial the lead once you pick up. The same calling
+hours, do-not-call list, lines and daily minutes apply, `consent` is
+optional, and the call is charged at the phone call rate.
+Ringing your phone first uses two lines, so that call costs twice the rate from the moment the lead answers, and counts as two lines and twice its minutes toward the daily limit.
+It is switched on
+workspace by workspace; until then these methods throw `NotFoundException`
+(`human_calls_not_enabled`).
+
+```php
+use Sendly\Resources\CallConnectType;
+
+// Join from a browser: hand $call['join']['token'] and ['url'] to your calling client
+$call = $client->calls()->clickToCall([
+    'to' => '+15125550142',
+    'connect' => ['type' => CallConnectType::BROWSER, 'name' => 'Dana'],
+    'metadata' => ['leadId' => 'lead_8812'],
+]);
+echo $call['join']['expiresAt']; // ten minutes from now
+
+// If the browser didn't join before the token expired, get a new one
+$rejoined = $client->calls()->joinToken($call['id']);
+
+// Or ring your own phone first; the lead rings once you pick up
+$bridged = $client->calls()->clickToCall([
+    'to' => '+15125550142',
+    'connect' => ['type' => CallConnectType::PHONE, 'number' => '+15125550199'],
+]);
+echo $bridged['connect']['number'];
+```
+
+`joinToken()` throws 409 `call_not_joinable` for a call not placed with
+connect type `browser`, and 409 `call_ended` once the call is over.
+
+### Schedule a call
+
+Have Sendly ring your phone at a time you choose, then dial the lead once you
+pick up. `scheduledAt` is an ISO 8601 time with a time zone, from 2 minutes to
+30 days ahead, and both numbers must be inside calling hours (8am to 9pm
+local) then. The call comes back with `status` `scheduled` and nothing is
+dialled until that time. Like any call that rings your phone first, it costs
+twice the phone call rate from the moment the lead answers.
+
+```php
+use Sendly\Resources\CallConnectType;
+
+$call = $client->calls()->schedule([
+    'to' => '+15125550142',
+    'connect' => ['type' => CallConnectType::PHONE, 'number' => '+15125550199'],
+    'scheduledAt' => '2026-12-02T15:00:00Z',
+    'remindBySms' => true,
+]);
+echo $call['status'], ' ', $call['scheduledAt']; // scheduled 2026-12-02T15:00:00.000Z
+
+// Move it while it is still scheduled
+$client->calls()->reschedule($call['id'], '2026-12-03T16:30:00Z');
+
+// Or call it off: status cancelled, hangupClass schedule_cancelled
+$client->calls()->cancel($call['id']);
+```
+
+At the scheduled time every check runs again (calling hours, do-not-call
+list, credits, lines and daily minutes). One that fails ends the call `failed`
+or `cancelled` with a `hangupClass` naming it, such as `outside_calling_hours`
+or `insufficient_credits`, and it is not retried. The call is also cancelled
+if, by then, the API key that scheduled it was revoked, the person who
+scheduled it left the workspace or lost permission to place calls, or the
+account was suspended. With
+`remindBySms`, Sendly texts your phone a reminder from the `from` number when
+you don't pick up (only when that number can text yours; charged like any
+SMS). `cancel()` and `reschedule()` throw 409 `call_not_scheduled` once the
+call has rung or ended. The `call.scheduled` and `call.schedule_cancelled`
+webhooks follow it.
+
+### Call notes and handover to a person (preview)
+
+Switch call summaries on and Sendly writes notes after each answered agent
+call: a summary, what the caller wanted, the outcome, next steps, sentiment
+and any follow-up time. Writing them costs nothing, and the `call.summarized`
+webhook fires when they are ready. Give an agent a `handover` and it can put
+the caller on hold, ring a person, brief them, and connect the call once they
+press 1 or say yes; if nobody takes it, the agent offers a call back or a
+text. A connected handover fires `call.transferred`.
+
+Both are in preview: until they are on for the workspace, the summary methods
+throw `NotFoundException` (`call_summaries_not_enabled`) and sending
+`handover` is refused with 403 `handover_not_enabled`.
+
+```php
+$sendly->voice->callSummaries->update(true);
+
+$notes = $sendly->calls->summary($callId);
+if ($notes['status'] === 'ready') {
+    echo $notes['summary'], PHP_EOL, implode('; ', $notes['nextSteps']);
+}
+
+$sendly->voice->agents->update($agentId, [
+    'handover' => [
+        'enabled' => true,
+        'number' => '+15125550142',
+        'whenToHandOver' => 'The caller wants to cancel or asks about billing',
+    ],
+]);
+```
+
 ### Configure voice
 
 Set up everything a call depends on from code: switch voice on for a number
@@ -1233,6 +1341,9 @@ try {
 | `voice->numbers->get($number)` | `GET /voice/numbers/{number}` | `calls:read` | One number, by id or E.164 phone number. |
 | `voice->numbers->update($number, $params)` | `PATCH /voice/numbers/{number}` | `calls:write` | `voiceEnabled`, `voiceMode` (`none`, `ring_dashboard`, `agent`), `agentId` (`null` clears it). |
 | `voice->numbers->registerEmergencyAddress($number, $params, $idempotencyKey = null)` | `POST /voice/numbers/{number}/emergency-address` | `calls:write` | `street`, `city`, `state`, `zip` required; `unit` and `country` (`US`, the default, or `CA`) optional. |
+| `voice->numbers->getForwarding($number)` | `GET /voice/numbers/{number}/forwarding` | `calls:read` | `forwardTo`, `ringTimeoutSecs`, `callerId`, `voicemail`, `missedCallText` and `active`. |
+| `voice->numbers->setForwarding($number, $params)` | `PUT /voice/numbers/{number}/forwarding` | `calls:write` | `forwardTo` required; `ringTimeoutSecs` (10 to 60), `callerId` (`caller` or `number`), `voicemail` and `missedCallText` optional. Replaces the settings and turns forwarding on. |
+| `voice->numbers->deleteForwarding($number)` | `DELETE /voice/numbers/{number}/forwarding` | `calls:write` | Stops forwarding; returns the number, ringing the dashboard again. |
 | `voice->agents->list()` | `GET /voice/agents` | `calls:read` | Agents under `data`, with `callsHandled` and `avgDurationSecs`. |
 | `voice->agents->create($params, $idempotencyKey = null)` | `POST /voice/agents` | `calls:write` | `name` required; `enabled`, `kind`, `connection`, `voice`, `language`, `greeting`, `instructions`, `tools` (`sendSms`, `transferTo`) optional. Your own agent comes back with `signingSecret`, shown once. |
 | `voice->agents->get($id)` | `GET /voice/agents/{id}` | `calls:read` | One agent, with `kind`, `connection` and `hasSigningSecret`. |
@@ -1271,6 +1382,67 @@ the number couldn't be found for emergency registration: contact support); and
 `voice_unavailable` (503). The
 409 and 503 refusals arrive as `SendlyException` with `getCode()` and
 `getApiErrorCode()` set, and `CallErrorCode` holds every code.
+
+### Forward a number's calls
+
+Ring another US or Canadian phone, such as your mobile, when someone calls
+one of your numbers. When nobody answers within the ring time, the caller can
+leave a voicemail (recorded and transcribed onto the call) and get a text back
+from the number. Saving turns forwarding on straight away (voice on, mode
+`forward`) and replaces the settings as a whole, so anything you leave out goes
+back to its default: 25 seconds of ringing, the caller's number as caller ID
+where the carrier network allows it, voicemail on with a greeting that names
+your business, and no missed-call text. Removing forwarding puts the number
+back to ringing your team in the dashboard.
+
+The missed-call text goes out from the number only when it can send texts
+(toll-free verification or a 10DLC campaign) and the caller has not opted out;
+it costs normal SMS credits, and your business name is added in front unless
+the text already has it. Each forwarded minute costs the inbound rate plus the
+outbound rate. Reads need `calls:read`; saving and removing need a live key
+with `calls:write`. Call forwarding is switched on workspace by workspace;
+until it is on for yours these calls return 404 `forwarding_not_enabled`. A
+`forwardTo` that is the number itself, another of your Sendly numbers, or not
+a US or Canadian number returns 400 `invalid_forward_to`. Each call to a
+forwarding number carries `forwarding` (`to`, `outcome`, `voicemailTaken`,
+`missedCallText`) and sends the `call.forwarded`, `call.missed` and
+`call.voicemail` webhooks.
+
+```php
+$fwd = $client->voice->numbers->setForwarding('+15125550123', [
+    'forwardTo' => '+15125550199',
+    'ringTimeoutSecs' => 20,
+    'missedCallText' => ['enabled' => true],
+]);
+echo $fwd['active'] ? 'on' : 'off', ' ', $fwd['forwardTo']; // on +15125550199
+
+$current = $client->voice->numbers->getForwarding('+15125550123');
+
+// Stop forwarding; returns the number, ringing the dashboard again
+$number = $client->voice->numbers->deleteForwarding('+15125550123');
+echo $number['voiceMode']; // ring_dashboard
+```
+
+## Embed
+
+Show Sendly components (a conversation, an inbox, the verification status) inside your own app. Create a short-lived session on your server for each page view and put a URL from `urls` in an iframe. The token works for one workspace and the listed components until it expires, and never reveals your API key. Needs the `sms:read` and `sms:send` scopes.
+
+```php
+use Sendly\Resources\Embed;
+
+$session = $client->embed()->createSession([
+    'components' => [Embed::CONVERSATION],
+    'contactPhone' => '+15555550123',
+    'allowedOrigins' => ['https://crm.example.com'],
+    'expiresInMinutes' => 15,
+    'theme' => ['accentColor' => '#2563eb', 'appearance' => 'system', 'radius' => 'md'],
+]);
+
+$iframeSrc = $session['urls']['conversation'];
+echo $session['expiresAt'];
+```
+
+Components are `conversation` (needs `contactPhone`), `inbox`, `verification-status` and `call-button` (shown disabled until calling from an embed is available). `allowedOrigins` takes 1 to 5 https origins, scheme and host only. `expiresInMinutes` is 15 by default and 60 at most. `'readOnly' => true` hides the composer. With an enterprise master key, `workspaceId` targets a workspace the enterprise owns. While embedded components are off for your account, the call throws a `NotFoundException` whose `getApiErrorCode()` is `Embed::EMBED_NOT_ENABLED`.
 
 ## Webhooks
 
@@ -2185,6 +2357,46 @@ Three provisioning modes:
 | **Inherit** | `sourceWorkspaceId` | Shares toll-free number from verified workspace |
 | **Inherit + New Number** | `sourceWorkspaceId` + `inheritWithNewNumber => true` | Copies business info, purchases new number |
 | **Fresh** | `verification => [...]` | Full business details, new number + carrier approval |
+
+### Add an agent (preview)
+
+`$client->enterprise->agents->onboard()` adds an agent in one request: their workspace, a hosted opt-in page, a
+toll-free number, the toll-free verification, and optionally an invitation and
+an API key. It runs in the background; read progress with `get()`. Your account
+needs the feature turned on; until then both calls answer 403
+`feature_disabled`.
+
+Leave out `tollFreeNumber` and a toll-free number is bought, which costs money. Pass the
+number already on the workspace's verification to reuse it.
+
+```php
+$onboarding = $client->enterprise->agents->onboard([
+    'externalId' => 'crm-agent-42',
+    'name' => 'Ada Lovelace Insurance',
+    'business' => [
+        'businessName' => 'Ada Lovelace Insurance LLC',
+        'website' => 'https://adainsurance.example',
+        'address' => ['street' => '1 Main St', 'city' => 'Austin', 'state' => 'TX', 'zip' => '78701'],
+        'contact' => ['firstName' => 'Ada', 'lastName' => 'Lovelace', 'email' => 'ada@adainsurance.example', 'phone' => '+15125550100'],
+        'brn' => '12-3456789',
+        'useCase' => 'Insurance Services',
+        'useCaseSummary' => 'Policy reminders and quotes for customers who opted in.',
+        'sampleMessages' => 'Hi Ada, your policy renews on 1 Jan. Reply STOP to opt out.',
+    ],
+    'apiKey' => ['name' => 'CRM key', 'type' => 'live'],
+], 'onboard-crm-agent-42');
+
+$status = $client->enterprise->agents->get($onboarding['id']);
+foreach ($status['steps'] as $step) {
+    echo $step['name'] . ': ' . $step['status'] . PHP_EOL;
+}
+```
+
+The same external id always returns the same onboarding; sent again after a
+failure, it restarts from the failed step. The steps are `workspace`,
+`opt_in_page`, `phone_number`, `verification`, `invitation` and `api_key`. The
+key's secret appears once, on the first read after the `api_key` step
+completes.
 
 ### Workspace Management
 

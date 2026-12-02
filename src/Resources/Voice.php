@@ -12,13 +12,15 @@ use Sendly\Exceptions\ValidationException;
  * number and accepted by {@see VoiceNumbers::update()}.
  *
  * `NONE` means voice is off, `RING_DASHBOARD` rings the team in the
- * dashboard, and `AGENT` has an AI agent answer.
+ * dashboard, `AGENT` has an AI agent answer, and `FORWARD` rings the phone
+ * set with {@see VoiceNumbers::setForwarding()}.
  */
 final class VoiceMode
 {
     public const NONE = 'none';
     public const RING_DASHBOARD = 'ring_dashboard';
     public const AGENT = 'agent';
+    public const FORWARD = 'forward';
 }
 
 /**
@@ -167,6 +169,74 @@ class VoiceNumbers
         ], fn($v) => $v !== null);
 
         return $this->client->post($path, $body, $idempotencyKey);
+    }
+
+    /**
+     * Get where a number forwards its calls, and what happens when nobody
+     * answers. Requires the `calls:read` scope and call forwarding switched
+     * on for the workspace (404 `forwarding_not_enabled` otherwise). A
+     * number with no forwarding is 404 `forwarding_not_found`.
+     *
+     * @param string $number The number's ID or its E.164 phone number
+     * @return array{object: string, numberId: string, phoneNumber: string, active: bool, forwardTo: string, ringTimeoutSecs: int, callerId: string, voicemail: array{enabled: bool, greeting: ?string}, missedCallText: array{enabled: bool, body: ?string}, createdAt: string, updatedAt: string}
+     * @throws ValidationException If the number is empty.
+     */
+    public function getForwarding(string $number): array
+    {
+        return $this->client->get(self::path($number) . '/forwarding');
+    }
+
+    /**
+     * Forward a number's calls to another phone, with voicemail and a
+     * missed-call text for callers nobody answers. Saving turns forwarding
+     * on: voice is switched on and `voiceMode` becomes `forward`.
+     *
+     * `forwardTo` is a US or Canadian phone in E.164. `ringTimeoutSecs` is
+     * 10 to 60 (default 25); keep it shorter than the time the phone takes
+     * to send calls to its own voicemail. `callerId` is `caller` (default)
+     * or `number`. `voicemail` (`enabled`, `greeting`) is on by default;
+     * `missedCallText` (`enabled`, `body`) is off by default, is sent only
+     * when the number may send SMS and the caller has not opted out, and
+     * costs normal SMS credits. A bad field is 400 `invalid_request`, a
+     * `forwardTo` that is the number itself, another Sendly number or not
+     * US or Canadian is 400 `invalid_forward_to`.
+     *
+     * Requires a live API key with the `calls:write` scope.
+     *
+     * @param string $number The number's ID or its E.164 phone number
+     * @param array{forwardTo: string, ringTimeoutSecs?: int, callerId?: string, voicemail?: array{enabled?: bool, greeting?: ?string}, missedCallText?: array{enabled?: bool, body?: ?string}} $params
+     * @return array The saved settings, shaped like {@see getForwarding()}.
+     * @throws ValidationException If the number or `forwardTo` is empty.
+     */
+    public function setForwarding(string $number, array $params): array
+    {
+        $path = self::path($number) . '/forwarding';
+        if (empty($params['forwardTo']) || self::isBlank($params['forwardTo'])) {
+            throw new ValidationException('forwardTo is required');
+        }
+
+        $body = ['forwardTo' => $params['forwardTo']];
+        foreach (['ringTimeoutSecs', 'callerId', 'voicemail', 'missedCallText'] as $key) {
+            if (array_key_exists($key, $params) && $params[$key] !== null) {
+                $body[$key] = $params[$key];
+            }
+        }
+
+        return $this->client->put($path, $body);
+    }
+
+    /**
+     * Stop forwarding a number's calls and remove its settings. A number
+     * that was forwarding goes back to ringing the dashboard. Requires a
+     * live API key with the `calls:write` scope.
+     *
+     * @param string $number The number's ID or its E.164 phone number
+     * @return VoiceNumber The number after the change.
+     * @throws ValidationException If the number is empty.
+     */
+    public function deleteForwarding(string $number): array
+    {
+        return $this->client->delete(self::path($number) . '/forwarding');
     }
 
     /**
@@ -464,6 +534,20 @@ class VoiceAgents
             }
         }
 
+        if (array_key_exists('handover', $params)) {
+            if ($params['handover'] === null) {
+                $body['handover'] = null;
+            } elseif (is_array($params['handover'])) {
+                $handover = [];
+                foreach (['enabled', 'number', 'whenToHandOver'] as $key) {
+                    if (array_key_exists($key, $params['handover'])) {
+                        $handover[$key] = $params['handover'][$key];
+                    }
+                }
+                $body['handover'] = $handover === [] ? new \stdClass() : $handover;
+            }
+        }
+
         if (is_array($params['connection'] ?? null) && $params['connection'] !== []) {
             $connection = $params['connection'];
             foreach (self::CONNECTION_MAP_KEYS as $key) {
@@ -505,6 +589,42 @@ class VoiceVoices
 }
 
 /**
+ * Whether Sendly writes AI notes after each answered call (preview). Until
+ * the preview is on for the workspace, both methods throw
+ * `NotFoundException` (`call_summaries_not_enabled`).
+ */
+class VoiceCallSummaries
+{
+    private Sendly $client;
+
+    public function __construct(Sendly $client)
+    {
+        $this->client = $client;
+    }
+
+    /**
+     * Read the setting. Requires the `calls:read` scope.
+     *
+     * @return array{object: string, enabled: bool}
+     */
+    public function get(): array
+    {
+        return $this->client->get('/voice/call-summaries');
+    }
+
+    /**
+     * Switch AI notes on or off. Writing them costs nothing. Requires a live
+     * key with the `calls:write` scope and a role that can change settings.
+     *
+     * @return array{object: string, enabled: bool}
+     */
+    public function update(bool $enabled): array
+    {
+        return $this->client->patch('/voice/call-summaries', ['enabled' => $enabled]);
+    }
+}
+
+/**
  * Voice resource: configure numbers, AI agents and voices for phone calls.
  *
  * Everything a call placed with {@see Calls} depends on, configured from
@@ -539,12 +659,14 @@ class VoiceVoices
  * @phpstan-type VoiceAgentCustomLlmConnection array{baseUrl: string, model: string, headerNames: array<int, string>, hasApiKey: bool}
  * @phpstan-type VoiceAgentSipConnection array{uri: string, transport: string, mediaEncryption: string, username: ?string, hasPassword: bool, headers: array<string, string>}
  * @phpstan-type VoiceAgentWebsocketConnection array{url: string, audioFormat: string, hasAuthToken: bool, customParameters: array<string, string>}
- * @phpstan-type VoiceAgent array{id: string, object: string, name: string, enabled: bool, kind: string, connection: VoiceAgentCustomLlmConnection|VoiceAgentSipConnection|VoiceAgentWebsocketConnection|null, hasSigningSecret: bool, signingSecret?: string, voice: string, voiceLabel: string, language: string, greeting: string, instructions: string, tools: VoiceAgentTools, canSendSms: bool, callsHandled: int, avgDurationSecs: int, createdAt: string, updatedAt: string}
+ * @phpstan-type VoiceAgent array{id: string, object: string, name: string, enabled: bool, kind: string, connection: VoiceAgentCustomLlmConnection|VoiceAgentSipConnection|VoiceAgentWebsocketConnection|null, hasSigningSecret: bool, signingSecret?: string, voice: string, voiceLabel: string, language: string, greeting: string, instructions: string, tools: VoiceAgentTools, handover?: VoiceAgentHandover, canSendSms: bool, callsHandled: int, avgDurationSecs: int, createdAt: string, updatedAt: string}
  * @phpstan-type VoiceAgentCustomLlmConnectionInput array{baseUrl?: string, model?: string, apiKey?: ?string, headers?: ?array<string, string>}
  * @phpstan-type VoiceAgentSipConnectionInput array{uri?: string, transport?: string, mediaEncryption?: string, username?: ?string, password?: ?string, headers?: ?array<string, string>}
  * @phpstan-type VoiceAgentWebsocketConnectionInput array{url?: string, audioFormat?: string, authToken?: ?string, customParameters?: ?array<string, string>}
- * @phpstan-type CreateVoiceAgentRequest array{name: string, enabled?: bool, kind?: string, connection?: VoiceAgentCustomLlmConnectionInput|VoiceAgentSipConnectionInput|VoiceAgentWebsocketConnectionInput, voice?: string, language?: string, greeting?: string, instructions?: string, tools?: array{sendSms?: bool, transferTo?: ?string}}
- * @phpstan-type UpdateVoiceAgentRequest array{name?: string, enabled?: bool, kind?: string, connection?: VoiceAgentCustomLlmConnectionInput|VoiceAgentSipConnectionInput|VoiceAgentWebsocketConnectionInput, rotateSigningSecret?: true, voice?: string, language?: string, greeting?: string, instructions?: string, tools?: array{sendSms?: bool, transferTo?: ?string}}
+ * @phpstan-type CreateVoiceAgentRequest array{name: string, enabled?: bool, kind?: string, connection?: VoiceAgentCustomLlmConnectionInput|VoiceAgentSipConnectionInput|VoiceAgentWebsocketConnectionInput, voice?: string, language?: string, greeting?: string, instructions?: string, tools?: array{sendSms?: bool, transferTo?: ?string}, handover?: VoiceAgentHandoverInput}
+ * @phpstan-type UpdateVoiceAgentRequest array{name?: string, enabled?: bool, kind?: string, connection?: VoiceAgentCustomLlmConnectionInput|VoiceAgentSipConnectionInput|VoiceAgentWebsocketConnectionInput, rotateSigningSecret?: true, voice?: string, language?: string, greeting?: string, instructions?: string, tools?: array{sendSms?: bool, transferTo?: ?string}, handover?: ?VoiceAgentHandoverInput}
+ * @phpstan-type VoiceAgentHandover array{enabled: bool, number: ?string, whenToHandOver: string}
+ * @phpstan-type VoiceAgentHandoverInput array{enabled?: bool, number?: ?string, whenToHandOver?: string}
  * @phpstan-type TestVoiceAgentRequest array{kind?: string, connection?: VoiceAgentCustomLlmConnectionInput|VoiceAgentSipConnectionInput|VoiceAgentWebsocketConnectionInput, instructions?: string}
  * @phpstan-type VoiceAgentTestStep array{step: string, ok: bool, detail: string}
  * @phpstan-type VoiceAgentTest array{ok: bool, outcome: string, message: string, status: ?int, latencyMs: ?int, signed: bool, steps: array<int, VoiceAgentTestStep>}
@@ -558,12 +680,24 @@ class Voice
     public VoiceNumbers $numbers;
     public VoiceAgents $agents;
     public VoiceVoices $voices;
+    public VoiceCallSummaries $callSummaries;
 
     public function __construct(Sendly $client)
     {
         $this->numbers = new VoiceNumbers($client);
         $this->agents = new VoiceAgents($client);
         $this->voices = new VoiceVoices($client);
+        $this->callSummaries = new VoiceCallSummaries($client);
+    }
+
+    /**
+     * Get the call summaries setting resource (preview)
+     *
+     * @return VoiceCallSummaries
+     */
+    public function callSummaries(): VoiceCallSummaries
+    {
+        return $this->callSummaries;
     }
 
     /**

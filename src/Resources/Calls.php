@@ -10,11 +10,13 @@ use Sendly\Exceptions\ValidationException;
 /**
  * Where a call is in its lifecycle, as reported in `status` on a call.
  *
+ * `SCHEDULED` is waiting for its `scheduledAt` (see {@see Calls::schedule()});
  * `RINGING` and `ACTIVE` are live; everything else is terminal. `SUSPENDED`
  * can appear on an internal call whose media dropped and may recover.
  */
 final class CallStatus
 {
+    public const SCHEDULED = 'scheduled';
     public const RINGING = 'ringing';
     public const ACTIVE = 'active';
     public const SUSPENDED = 'suspended';
@@ -139,6 +141,12 @@ final class CallErrorCode
     public const VOICE_ATTACH_FAILED = 'voice_attach_failed';
     public const CARRIER_REFUSED = 'carrier_refused';
     public const VOICE_INTERNAL_ERROR = 'voice_internal_error';
+    public const HUMAN_CALLS_NOT_ENABLED = 'human_calls_not_enabled';
+    public const CALL_NOT_JOINABLE = 'call_not_joinable';
+    public const CALL_ENDED = 'call_ended';
+    public const DO_NOT_CALL = 'do_not_call';
+    public const OUTSIDE_CALLING_HOURS = 'outside_calling_hours';
+    public const CALL_NOT_SCHEDULED = 'call_not_scheduled';
 }
 
 /**
@@ -175,10 +183,15 @@ final class CallErrorCode
  * until the call is transferred, then the latest transfer: `to`, `status`
  * (a {@see CallTransferStatus}) and `failureReason` (a
  * {@see CallTransferFailureReason}, null unless the transfer failed).
+ * `scheduledAt` (ISO 8601) is present only on a call placed with
+ * {@see Calls::schedule()}, before and after it rings.
  *
  * @phpstan-type CallTranscriptLine array{speaker: string, text: string, atMs: int}
  * @phpstan-type CallTransfer array{to: string, status: string, failureReason: ?string}
- * @phpstan-type Call array{id: string, object: string, kind: string, channel: string, direction: string, status: string, handledBy: string, agentId: ?string, from: ?string, to: ?string, callerName: ?string, calleeName: ?string, startedAt: string, answeredAt: ?string, endedAt: ?string, durationSecs: int, creditsCharged: int, billing: string, hangupClass: ?string, agentKind: ?string, agentFallback: bool, transfer: ?CallTransfer, recordingStatus: ?string, metadata: array<string, string>, transcript?: array<int, CallTranscriptLine>}
+ * @phpstan-type CallConnect array{type: string, number: ?string, answeredAt: ?string}
+ * @phpstan-type CallJoin array{token: string, url: string, expiresAt: string}
+ * @phpstan-type Call array{id: string, object: string, kind: string, channel: string, direction: string, status: string, handledBy: string, agentId: ?string, from: ?string, to: ?string, callerName: ?string, calleeName: ?string, startedAt: string, answeredAt: ?string, endedAt: ?string, durationSecs: int, creditsCharged: int, billing: string, hangupClass: ?string, agentKind: ?string, agentFallback: bool, transfer: ?CallTransfer, recordingStatus: ?string, metadata: array<string, string>, transcript?: array<int, CallTranscriptLine>, connect?: CallConnect, scheduledAt?: string}
+ * @phpstan-type HumanCall array{id: string, object: string, kind: string, channel: string, direction: string, status: string, handledBy: string, agentId: ?string, from: ?string, to: ?string, callerName: ?string, calleeName: ?string, startedAt: string, answeredAt: ?string, endedAt: ?string, durationSecs: int, creditsCharged: int, billing: string, hangupClass: ?string, agentKind: ?string, agentFallback: bool, transfer: ?CallTransfer, recordingStatus: ?string, metadata: array<string, string>, connect: CallConnect, join: ?CallJoin, scheduledAt?: string}
  * @phpstan-type CallPagination array{total: int, limit: int, offset: int, hasMore: bool}
  * @phpstan-type CallRecording array{callId: string, status: string, url: ?string, expiresAt: ?string, contentType: ?string}
  *
@@ -266,6 +279,222 @@ class Calls
         ], fn($v) => $v !== null);
 
         return $this->client->post('/calls', $body, $idempotencyKey);
+    }
+
+    /**
+     * Place a call that a person takes instead of an AI agent.
+     *
+     * `connect` says how you join it: `['type' => 'browser']` returns the
+     * call with `join` (`token`, `url`, `expiresAt`), a ten-minute token for
+     * the Sendly calling client in your own web app;
+     * `['type' => 'phone', 'number' => '+1...']` has Sendly ring that phone
+     * first and dial `to` once it picks up. An optional `name` (1 to 100
+     * characters) is shown as the caller. The same calling hours (8am to
+     * 9pm in the recipient's local time), do-not-call list, lines and daily
+     * minutes apply as for any call, `consent` is optional, and the call is
+     * charged at the phone call rate.
+     * Ringing your phone first uses two lines, so that call costs twice the
+     * rate from the moment the lead answers, and counts as two lines and
+     * twice its minutes toward the daily limit.
+     * `record` defaults to the workspace
+     * setting; nothing announces the recording, so tell the other person.
+     *
+     * Click-to-call is switched on workspace by workspace; until then this
+     * throws `NotFoundException` (`human_calls_not_enabled`). Other refusals:
+     * 409 `do_not_call` or `lines_busy`, 422 `outside_calling_hours`, 428
+     * `e911_required`. Requires a live API key with the `calls:write` scope.
+     *
+     * @param array{to: string, connect: array{type: string, number?: string, name?: string}, from?: string, record?: bool, maxDurationSecs?: int, consent?: array{type: string, capturedAt: string, source?: string}, metadata?: array<string, string>} $params
+     * @param string|null $idempotencyKey Idempotency key (1-255 printable
+     *   ASCII characters). Overrides the auto-generated per-request key.
+     * @return HumanCall The new call, `status` `ringing`.
+     * @throws ValidationException If `to` or `connect` is missing or malformed.
+     */
+    public function clickToCall(array $params, ?string $idempotencyKey = null): array
+    {
+        if (empty($params['to'])) {
+            throw new ValidationException('to is required');
+        }
+        $connect = $params['connect'] ?? null;
+        $type = is_array($connect) ? ($connect['type'] ?? null) : null;
+        if ($type !== CallConnectType::BROWSER && $type !== CallConnectType::PHONE) {
+            throw new ValidationException('connect type must be browser or phone');
+        }
+        if ($type === CallConnectType::PHONE && empty($connect['number'])) {
+            throw new ValidationException('connect number is required for a phone connect');
+        }
+
+        $consent = $params['consent'] ?? null;
+        $body = array_filter([
+            'to' => $params['to'],
+            'connect' => array_filter([
+                'type' => $type,
+                'number' => $type === CallConnectType::PHONE ? $connect['number'] : null,
+                'name' => $connect['name'] ?? null,
+            ], fn($v) => $v !== null),
+            'from' => $params['from'] ?? null,
+            'record' => $params['record'] ?? null,
+            'maxDurationSecs' => $params['maxDurationSecs'] ?? null,
+            'consent' => is_array($consent) ? array_filter([
+                'type' => $consent['type'] ?? null,
+                'capturedAt' => $consent['capturedAt'] ?? null,
+                'source' => $consent['source'] ?? null,
+            ], fn($v) => $v !== null) : null,
+            'metadata' => !empty($params['metadata']) ? $params['metadata'] : null,
+        ], fn($v) => $v !== null);
+
+        return $this->client->post('/calls', $body, $idempotencyKey);
+    }
+
+    /**
+     * Schedule a call that rings your phone first, then dials `to` once you
+     * pick up, at `scheduledAt`.
+     *
+     * `scheduledAt` is an ISO 8601 timestamp with a time zone, 2 minutes to
+     * 30 days ahead, and both numbers must be inside calling hours (8am to
+     * 9pm local) then. `connect` is `['type' => 'phone', 'number' => '+1...']`
+     * with an optional `name`. With `remindBySms` true, Sendly texts your
+     * phone a reminder from the `from` number when it doesn't pick up at the
+     * scheduled time (only when that number can text yours; charged like any
+     * SMS).
+     *
+     * The call is returned with `status` `scheduled` and `join` null, and
+     * nothing is dialled until then. At that time every check runs again
+     * (calling hours, do-not-call list, credits, lines and daily minutes);
+     * one that fails ends the call `failed` or `cancelled` with a
+     * `hangupClass` naming it (`outside_calling_hours`, `do_not_call`,
+     * `insufficient_credits`, `lines_busy`, `daily_call_limit`,
+     * `calls_not_enabled`), and it is not retried. It is also cancelled
+     * (`account_suspended`, `key_revoked`, `member_removed` or
+     * `permission_removed`) when by then the account or workspace is
+     * suspended, the API key that scheduled it was revoked or expired, the
+     * person who scheduled it has left the workspace, or that person's role
+     * or that key no longer allows `calls:write`. Like any call that rings your phone first, it uses two
+     * lines and costs twice the phone call rate from the moment `to` answers.
+     *
+     * Refusals: 400 `invalid_request` (a bad `scheduledAt` or
+     * `remindBySms`), 404 `human_calls_not_enabled`, 422
+     * `outside_calling_hours`, 503 `voice_unavailable`, and the same as
+     * {@see clickToCall()}. Requires a live API key with the `calls:write`
+     * scope.
+     *
+     * @param array{to: string, connect: array{type: string, number: string, name?: string}, scheduledAt: string, remindBySms?: bool, from?: string, record?: bool, maxDurationSecs?: int, consent?: array{type: string, capturedAt: string, source?: string}, metadata?: array<string, string>} $params
+     * @param string|null $idempotencyKey Idempotency key (1-255 printable
+     *   ASCII characters). Overrides the auto-generated per-request key.
+     * @return HumanCall The new call, `status` `scheduled`.
+     * @throws ValidationException If `to`, `connect` (type `phone` with a
+     *   `number`) or `scheduledAt` is missing or malformed.
+     */
+    public function schedule(array $params, ?string $idempotencyKey = null): array
+    {
+        if (empty($params['to'])) {
+            throw new ValidationException('to is required');
+        }
+        $connect = $params['connect'] ?? null;
+        if (!is_array($connect) || ($connect['type'] ?? null) !== CallConnectType::PHONE || empty($connect['number'])) {
+            throw new ValidationException('connect must be a phone connect with a number for a scheduled call');
+        }
+        if (empty($params['scheduledAt']) || !is_string($params['scheduledAt'])) {
+            throw new ValidationException('scheduledAt is required');
+        }
+
+        $consent = $params['consent'] ?? null;
+        $body = array_filter([
+            'to' => $params['to'],
+            'connect' => array_filter([
+                'type' => CallConnectType::PHONE,
+                'number' => $connect['number'],
+                'name' => $connect['name'] ?? null,
+            ], fn($v) => $v !== null),
+            'scheduledAt' => $params['scheduledAt'],
+            'remindBySms' => $params['remindBySms'] ?? null,
+            'from' => $params['from'] ?? null,
+            'record' => $params['record'] ?? null,
+            'maxDurationSecs' => $params['maxDurationSecs'] ?? null,
+            'consent' => is_array($consent) ? array_filter([
+                'type' => $consent['type'] ?? null,
+                'capturedAt' => $consent['capturedAt'] ?? null,
+                'source' => $consent['source'] ?? null,
+            ], fn($v) => $v !== null) : null,
+            'metadata' => !empty($params['metadata']) ? $params['metadata'] : null,
+        ], fn($v) => $v !== null);
+
+        return $this->client->post('/calls', $body, $idempotencyKey);
+    }
+
+    /**
+     * Cancel a scheduled call before it rings. It becomes `cancelled` with
+     * `hangupClass` `schedule_cancelled`; cancelling it again returns it as
+     * it is.
+     *
+     * Refusals: 404 `call_not_found` and 409 `call_not_scheduled` (the call
+     * has already rung or ended). Requires a live API key with the
+     * `calls:write` scope.
+     *
+     * @param string $id Call ID
+     * @param string|null $idempotencyKey Idempotency key (1-255 printable
+     *   ASCII characters). Overrides the auto-generated per-request key.
+     * @return Call The cancelled call.
+     * @throws ValidationException If ID is empty.
+     */
+    public function cancel(string $id, ?string $idempotencyKey = null): array
+    {
+        if (empty($id)) {
+            throw new ValidationException('Call ID is required');
+        }
+
+        return $this->client->post('/calls/' . rawurlencode($id) . '/cancel', [], $idempotencyKey);
+    }
+
+    /**
+     * Move a scheduled call to a new time, while it is still `scheduled`.
+     *
+     * `scheduledAt` is an ISO 8601 timestamp with a time zone, 2 minutes to
+     * 30 days ahead, and both numbers must be inside calling hours then.
+     * Refusals: 400 `invalid_request`, 404 `call_not_found`, 409
+     * `call_not_scheduled` (the call has already rung or ended), 422
+     * `outside_calling_hours` and 503 `voice_unavailable`. Requires a live
+     * API key with the `calls:write` scope.
+     *
+     * @param string $id Call ID
+     * @param string $scheduledAt The new time (ISO 8601 with a time zone)
+     * @param string|null $idempotencyKey Idempotency key (1-255 printable
+     *   ASCII characters).
+     * @return Call The call, still `scheduled`, with the new `scheduledAt`.
+     * @throws ValidationException If ID or `scheduledAt` is empty.
+     */
+    public function reschedule(string $id, string $scheduledAt, ?string $idempotencyKey = null): array
+    {
+        if (empty($id)) {
+            throw new ValidationException('Call ID is required');
+        }
+        if (trim($scheduledAt) === '') {
+            throw new ValidationException('scheduledAt is required');
+        }
+
+        return $this->client->requestIdempotent('PATCH', '/calls/' . rawurlencode($id), ['scheduledAt' => $scheduledAt], $idempotencyKey);
+    }
+
+    /**
+     * Get a new join token for a call placed with connect type `browser`,
+     * for a browser that didn't join before its token expired. Once a browser has joined, leaving ends the call. Each token lets
+     * one browser join this call only and stops working after ten minutes.
+     *
+     * Refusals: 409 `call_not_joinable` (not placed with connect type
+     * `browser`) and 409 `call_ended`. Requires a live API key with the
+     * `calls:write` scope.
+     *
+     * @param string $id Call ID
+     * @return HumanCall The call, with a new `join`.
+     * @throws ValidationException If ID is empty.
+     */
+    public function joinToken(string $id): array
+    {
+        if (empty($id)) {
+            throw new ValidationException('Call ID is required');
+        }
+
+        return $this->client->post('/calls/' . rawurlencode($id) . '/token', []);
     }
 
     /**
@@ -423,5 +652,30 @@ class Calls
         }
 
         return $this->client->get('/calls/' . rawurlencode($id) . '/recording');
+    }
+
+    /**
+     * Fetch a call's AI notes (preview).
+     *
+     * Notes are written shortly after an answered agent call ends, once call
+     * summaries are switched on with {@see VoiceCallSummaries::update()}.
+     * `status` is `none`, `pending`, `ready`, `failed` or `skipped`; the text
+     * fields (`summary`, `callerIntent`, `outcome`, `nextSteps`,
+     * `sentiment`, `followUpAt`) are set only when `ready`. Until the
+     * preview is on, the API answers 404 `call_summaries_not_enabled`.
+     *
+     * Requires an API key with the `calls:read` scope.
+     *
+     * @param string $id Call ID
+     * @return array{object: string, callId: string, status: string, summary: ?string, callerIntent: ?string, outcome: ?string, nextSteps: array<int, string>, sentiment: ?string, followUpAt: ?string, failureReason: ?string, completedAt: ?string}
+     * @throws ValidationException If ID is empty.
+     */
+    public function summary(string $id): array
+    {
+        if (empty($id)) {
+            throw new ValidationException('Call ID is required');
+        }
+
+        return $this->client->get('/calls/' . rawurlencode($id) . '/summary');
     }
 }

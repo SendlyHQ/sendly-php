@@ -30,6 +30,7 @@ use Sendly\Resources\Rcs;
 use Sendly\Resources\ShortCodes;
 use Sendly\Resources\Calls;
 use Sendly\Resources\Voice;
+use Sendly\Resources\Embed;
 use Sendly\Exceptions\SendlyException;
 use Sendly\Exceptions\AuthenticationException;
 use Sendly\Exceptions\RateLimitException;
@@ -86,6 +87,7 @@ class Sendly
     public ShortCodes $shortCodes;
     public Calls $calls;
     public Voice $voice;
+    public Embed $embed;
 
     /**
      * Create a new Sendly client
@@ -132,6 +134,7 @@ class Sendly
         $this->shortCodes = new ShortCodes($this);
         $this->calls = new Calls($this);
         $this->voice = new Voice($this);
+        $this->embed = new Embed($this);
     }
 
     /**
@@ -352,6 +355,16 @@ class Sendly
     public function voice(): Voice
     {
         return $this->voice;
+    }
+
+    /**
+     * Get the Embed resource (Sendly components inside your own app)
+     *
+     * @return Embed
+     */
+    public function embed(): Embed
+    {
+        return $this->embed;
     }
 
     /**

@@ -389,4 +389,61 @@ class EnterpriseTest extends TestCase
         $this->assertArrayNotHasKey('pagination', $result);
         $this->assertSame(self::FIXTURE_SUMMARY, $result['summary']);
     }
+
+    // ==================== agents ====================
+
+    public function testOnboardAgentSendsTheBodyAndIdempotencyKey(): void
+    {
+        $client = $this->createMockClient([
+            new Response(202, [], json_encode([
+                'id' => 'onb_' . str_repeat('a', 32),
+                'externalId' => 'crm-42',
+                'status' => 'queued',
+                'apiKey' => null,
+                'steps' => [],
+                'error' => null,
+            ])),
+        ]);
+
+        $result = $client->enterprise->agents->onboard([
+            'externalId' => 'crm-42',
+            'name' => 'Ada',
+            'business' => ['businessName' => 'Ada LLC', 'website' => 'https://ada.example'],
+            'apiKey' => ['type' => 'test'],
+        ], 'onboard-42');
+
+        $request = $this->history[0]['request'];
+        $this->assertSame('POST', $request->getMethod());
+        $this->assertStringEndsWith('/enterprise/agents', $request->getUri()->getPath());
+        $this->assertSame('onboard-42', $request->getHeaderLine('Idempotency-Key'));
+        $this->assertSame('crm-42', $this->sentBody()['externalId']);
+        $this->assertSame('Ada LLC', $this->sentBody()['business']['businessName']);
+        $this->assertSame('queued', $result['status']);
+    }
+
+    public function testOnboardAgentNeedsAnExternalId(): void
+    {
+        $client = $this->createMockClient([]);
+
+        $this->expectException(ValidationException::class);
+        $client->enterprise->agents->onboard(['externalId' => ' ', 'name' => 'Ada', 'business' => []]);
+    }
+
+    public function testGetOnboardingReadsTheFailedStep(): void
+    {
+        $id = 'onb_' . str_repeat('a', 32);
+        $client = $this->createMockClient([
+            new Response(200, [], json_encode([
+                'id' => $id,
+                'status' => 'failed',
+                'steps' => [['name' => 'workspace', 'status' => 'failed', 'error' => ['code' => 'workspace_limit_reached', 'message' => 'Full']]],
+                'error' => ['step' => 'workspace', 'code' => 'workspace_limit_reached', 'message' => 'Full'],
+            ])),
+        ]);
+
+        $result = $client->enterprise->agents->get($id);
+
+        $this->assertStringEndsWith('/enterprise/agents/' . $id, $this->history[0]['request']->getUri()->getPath());
+        $this->assertSame('workspace_limit_reached', $result['error']['code']);
+    }
 }
