@@ -1086,7 +1086,12 @@ were never charged (browser-to-browser calls between teammates are free).
 connected; `max_duration` (60 minutes) and `credits_exhausted` mean the
 platform cut it short; `transferred` means the caller was handed over;
 `agent_remote_hangup` means your own agent ended the call, and
-`agent_byo_failed` that it could not be reached.
+`agent_byo_failed` that it could not be reached. `endReason` says how the call
+ended on the phone network (`completed`, `busy`, `declined`, `no_answer`,
+`unavailable`, `invalid_number`, `blocked`, `rejected`, `network_error`,
+`cancelled`, `not_placed` or `ended`), and `sipCode` is the network's final
+response code when an outgoing call was not answered (486, 480, 608 and so on).
+`blocked` and 608 mean the call was refused as suspected spam.
 
 A call's `agentKind` is the kind of agent that answered (`sendly`,
 `custom_llm`, `sip` or `websocket`; null when no agent did). `agentFallback`
@@ -1104,8 +1109,8 @@ whose `kind` is `sip` or `websocket` answers incoming calls only, so
 
 The `call.started`, `call.completed` and `call.recording.ready` webhooks carry
 the call at `$event->object` in snake_case (`channel`, `handled_by`,
-`duration_secs`, `credits_charged`, `hangup_class`, `recording_status`,
-`billing`, `metadata`).
+`duration_secs`, `credits_charged`, `hangup_class`, `end_reason`, `sip_code`,
+`recording_status`, `billing`, `metadata`).
 
 ### Click-to-call
 

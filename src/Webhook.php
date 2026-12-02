@@ -82,6 +82,7 @@ class Webhook
     public const EVENT_NUMBER_FAILED = 'number.failed';
     public const EVENT_NUMBER_REQUIREMENTS_REQUIRED = 'number.requirements_required';
     public const EVENT_NUMBER_RELEASED = 'number.released';
+    public const EVENT_NUMBER_HEALTH_CHANGED = 'number.health_changed';
     public const EVENT_WHATSAPP_ACCOUNT_CONNECTED = 'whatsapp_account.connected';
     public const EVENT_WHATSAPP_ACCOUNT_FAILED = 'whatsapp_account.failed';
     public const EVENT_WHATSAPP_TEMPLATE_APPROVED = 'whatsapp_template.approved';
