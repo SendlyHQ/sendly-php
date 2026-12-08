@@ -98,6 +98,11 @@ class Webhook
     public const EVENT_CALL_VOICEMAIL = 'call.voicemail';
     public const EVENT_CALL_SUMMARIZED = 'call.summarized';
     public const EVENT_CALL_TRANSFERRED = 'call.transferred';
+    public const EVENT_CALL_INITIATED = 'call.initiated';
+    public const EVENT_CALL_RINGING = 'call.ringing';
+    public const EVENT_CALL_NO_ANSWER = 'call.no_answer';
+    public const EVENT_CALL_MACHINE_DETECTED = 'call.machine_detected';
+    public const EVENT_CALL_TRANSCRIBED = 'call.transcribed';
     public const EVENT_SHORT_CODE_ACTION_REQUIRED = 'short_code.action_required';
     public const EVENT_SHORT_CODE_REJECTED = 'short_code.rejected';
     public const EVENT_SHORT_CODE_FILED = 'short_code.filed';
