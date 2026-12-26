@@ -1938,6 +1938,7 @@ $brand = $client->tenDlc()->createBrand([
     'legalName' => 'Acme Coffee LLC',
     'ein' => '12-3456789',
     'entityType' => 'PRIVATE_PROFIT',
+    'vertical' => 'HOSPITALITY',
     'website' => 'https://acme.example',
     'email' => 'ops@acme.example',
 ])['data'];
